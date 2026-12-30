@@ -29,7 +29,7 @@ jobs:
             git checkout HEAD -- .github/workflows
           fi
 
-      - name: Patch anti-leak DNS and rules across all .conf files
+      - name: Patch anti-leak DNS and rules across all .conf and .module files
         run: |
           python3 - << 'PYEOF'
           import pathlib, re
@@ -123,6 +123,29 @@ jobs:
               if updated != raw:
                   path.write_text(updated, encoding="utf-8")
                   print(f"Patched: {path}")
+
+          module_files = sorted(pathlib.Path(".").rglob("*.module"))
+          print(f"Processing {len(module_files)} .module files...")
+          for path in module_files:
+              raw = path.read_text(encoding="utf-8", errors="replace")
+              newline = "\r\n" if "\r\n" in raw else "\n"
+              trailing_nl = raw.endswith("\n")
+              lines = raw.splitlines()
+              changed = 0
+              new_lines = []
+              for line in lines:
+                  stripped = line.strip()
+                  if stripped and not stripped.startswith("#") and not stripped.startswith(";"):
+                      if re.match(r'^(IP-CIDR|IP-CIDR6|GEOIP)\s*,', stripped, re.I):
+                          parts = [p.strip().lower() for p in stripped.split(",")]
+                          if "no-resolve" not in parts:
+                              line = f"{stripped},no-resolve"
+                              changed += 1
+                  new_lines.append(line)
+              if changed:
+                  updated = newline.join(new_lines) + (newline if trailing_nl else "")
+                  path.write_text(updated, encoding="utf-8")
+                  print(f"Patched {changed} IP/GEOIP rules in module: {path}")
           PYEOF
 
       - name: Commit and push if changed

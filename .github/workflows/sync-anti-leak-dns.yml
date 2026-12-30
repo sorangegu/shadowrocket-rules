@@ -46,6 +46,13 @@ jobs:
           ]
           PATCH_MAP = dict(GENERAL_PATCHES)
 
+          MITM_TARGETS = [
+              ("enable", "enable = true"),
+              ("h2", "h2 = true"),
+              ("hostname", "hostname = *.google.cn,*.googlevideo.com,pic.dyapis.cn,h5.dyapis.cn"),
+          ]
+          MITM_MAP = dict(MITM_TARGETS)
+
           conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
           print(f"Processing {len(conf_files)} .conf files...")
 
@@ -118,6 +125,36 @@ jobs:
                       if general_insert_idx <= final_idx:
                           final_idx += added_before_final
                   new_lines.insert(final_idx, "GEOIP,CN,DIRECT,no-resolve")
+
+              mitm_start = None
+              mitm_end = len(new_lines)
+              for idx, l in enumerate(new_lines):
+                  st = l.strip()
+                  if re.match(r'^\[.*\]$', st):
+                      if st.lower() == "[mitm]":
+                          mitm_start = idx
+                      elif mitm_start is not None:
+                          mitm_end = idx
+                          break
+              if mitm_start is not None:
+                  seen_mitm = set()
+                  for idx in range(mitm_start + 1, mitm_end):
+                      st = new_lines[idx].strip()
+                      if st and not st.startswith("#") and not st.startswith(";"):
+                          m = re.match(r'^([a-zA-Z0-9_-]+)\s*=', st)
+                          if m and m.group(1).lower() in MITM_MAP:
+                              k = m.group(1).lower()
+                              new_lines[idx] = MITM_MAP[k]
+                              seen_mitm.add(k)
+                  inserts = [val for k, val in MITM_TARGETS if k not in seen_mitm]
+                  for offset, ins in enumerate(inserts):
+                      new_lines.insert(mitm_end + offset, ins)
+              else:
+                  if new_lines and new_lines[-1].strip() != "":
+                      new_lines.append("")
+                  new_lines.append("[MITM]")
+                  for _, val in MITM_TARGETS:
+                      new_lines.append(val)
 
               updated = newline.join(new_lines) + (newline if trailing_nl else "")
               if updated != raw:

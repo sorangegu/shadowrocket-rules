@@ -29,7 +29,7 @@ jobs:
             git checkout HEAD -- .github/workflows
           fi
 
-      - name: Patch anti-leak DNS and rules across all .conf and .module files
+      - name: Generate patched Tiny.conf and patch .module files
         run: |
           python3 - << 'PYEOF'
           import pathlib, re
@@ -53,113 +53,111 @@ jobs:
           ]
           MITM_MAP = dict(MITM_TARGETS)
 
-          conf_files = sorted(pathlib.Path(".").rglob("*.conf"))
-          print(f"Processing {len(conf_files)} .conf files...")
+          src = pathlib.Path("docs/03.shadowsocks_tiny.conf")
+          dst = pathlib.Path("Tiny.conf")
 
-          for path in conf_files:
-              raw = path.read_text(encoding="utf-8", errors="replace")
-              newline = "\r\n" if "\r\n" in raw else "\n"
-              trailing_nl = raw.endswith("\n")
-              lines = raw.splitlines()
+          raw = src.read_text(encoding="utf-8", errors="replace")
+          newline = "\r\n" if "\r\n" in raw else "\n"
+          trailing_nl = raw.endswith("\n")
+          lines = raw.splitlines()
 
-              has_general = False
-              in_general = False
-              in_rule = False
-              seen_general_keys = set()
-              has_geoip_cn = False
-              general_insert_idx = None
-              final_idx = None
-              new_lines = []
+          has_general = False
+          in_general = False
+          in_rule = False
+          seen_general_keys = set()
+          has_geoip_cn = False
+          general_insert_idx = None
+          final_idx = None
+          new_lines = []
 
-              for line in lines:
-                  stripped = line.strip()
-                  if re.match(r'^\[.*\]$', stripped):
-                      if in_general and general_insert_idx is None:
-                          general_insert_idx = len(new_lines)
-                      in_general = (stripped.lower() == "[general]")
-                      in_rule = (stripped.lower() == "[rule]")
-                      if in_general:
-                          has_general = True
-                      new_lines.append(line)
-                      continue
-
-                  if not stripped.startswith("#") and not stripped.startswith(";"):
-                      if in_general:
-                          m = re.match(r'^([a-zA-Z0-9_-]+)\s*=', stripped)
-                          if m:
-                              key = m.group(1).lower()
-                              if key in PATCH_MAP:
-                                  new_lines.append(PATCH_MAP[key])
-                                  seen_general_keys.add(key)
-                                  if key == "dns-server" and general_insert_idx is None:
-                                      general_insert_idx = len(new_lines)
-                                  continue
-                      if in_rule:
-                          if re.match(r'^GEOIP\s*,\s*CN\s*,\s*DIRECT\b', stripped, re.I):
-                              has_geoip_cn = True
-                              if "no-resolve" not in stripped.lower():
-                                  new_lines.append("GEOIP,CN,DIRECT,no-resolve")
-                              else:
-                                  new_lines.append(line)
-                              continue
-                          if re.match(r'^FINAL\s*,\s*DIRECT\b', stripped, re.I):
-                              if final_idx is None:
-                                  final_idx = len(new_lines)
-                              new_lines.append("FINAL,PROXY")
-                              continue
-                          if re.match(r'^FINAL\s*,', stripped, re.I) and final_idx is None:
-                              final_idx = len(new_lines)
-
-                  new_lines.append(line)
-
-              if has_general:
-                  if general_insert_idx is None:
+          for line in lines:
+              stripped = line.strip()
+              if re.match(r'^\[.*\]$', stripped):
+                  if in_general and general_insert_idx is None:
                       general_insert_idx = len(new_lines)
-                  inserts = [val for key, val in GENERAL_PATCHES if key not in seen_general_keys]
-                  for offset, ins in enumerate(inserts):
-                      new_lines.insert(general_insert_idx + offset, ins)
+                  in_general = (stripped.lower() == "[general]")
+                  in_rule = (stripped.lower() == "[rule]")
+                  if in_general:
+                      has_general = True
+                  new_lines.append(line)
+                  continue
 
-              if not has_geoip_cn and final_idx is not None:
-                  if has_general and general_insert_idx is not None:
-                      added_before_final = len([k for k, _ in GENERAL_PATCHES if k not in seen_general_keys])
-                      if general_insert_idx <= final_idx:
-                          final_idx += added_before_final
-                  new_lines.insert(final_idx, "GEOIP,CN,DIRECT,no-resolve")
+              if not stripped.startswith("#") and not stripped.startswith(";"):
+                  if in_general:
+                      m = re.match(r'^([a-zA-Z0-9_-]+)\s*=', stripped)
+                      if m:
+                          key = m.group(1).lower()
+                          if key in PATCH_MAP:
+                              new_lines.append(PATCH_MAP[key])
+                              seen_general_keys.add(key)
+                              if key == "dns-server" and general_insert_idx is None:
+                                  general_insert_idx = len(new_lines)
+                              continue
+                  if in_rule:
+                      if re.match(r'^GEOIP\s*,\s*CN\s*,\s*DIRECT\b', stripped, re.I):
+                          has_geoip_cn = True
+                          if "no-resolve" not in stripped.lower():
+                              new_lines.append("GEOIP,CN,DIRECT,no-resolve")
+                          else:
+                              new_lines.append(line)
+                          continue
+                      if re.match(r'^FINAL\s*,\s*DIRECT\b', stripped, re.I):
+                          if final_idx is None:
+                              final_idx = len(new_lines)
+                          new_lines.append("FINAL,PROXY")
+                          continue
+                      if re.match(r'^FINAL\s*,', stripped, re.I) and final_idx is None:
+                          final_idx = len(new_lines)
 
-              mitm_start = None
-              mitm_end = len(new_lines)
-              for idx, l in enumerate(new_lines):
-                  st = l.strip()
-                  if re.match(r'^\[.*\]$', st):
-                      if st.lower() == "[mitm]":
-                          mitm_start = idx
-                      elif mitm_start is not None:
-                          mitm_end = idx
-                          break
-              if mitm_start is not None:
-                  seen_mitm = set()
-                  for idx in range(mitm_start + 1, mitm_end):
-                      st = new_lines[idx].strip()
-                      if st and not st.startswith("#") and not st.startswith(";"):
-                          m = re.match(r'^([a-zA-Z0-9_-]+)\s*=', st)
-                          if m and m.group(1).lower() in MITM_MAP:
-                              k = m.group(1).lower()
-                              new_lines[idx] = MITM_MAP[k]
-                              seen_mitm.add(k)
-                  inserts = [val for k, val in MITM_TARGETS if k not in seen_mitm]
-                  for offset, ins in enumerate(inserts):
-                      new_lines.insert(mitm_end + offset, ins)
-              else:
-                  if new_lines and new_lines[-1].strip() != "":
-                      new_lines.append("")
-                  new_lines.append("[MITM]")
-                  for _, val in MITM_TARGETS:
-                      new_lines.append(val)
+              new_lines.append(line)
 
-              updated = newline.join(new_lines) + (newline if trailing_nl else "")
-              if updated != raw:
-                  path.write_text(updated, encoding="utf-8")
-                  print(f"Patched: {path}")
+          if has_general:
+              if general_insert_idx is None:
+                  general_insert_idx = len(new_lines)
+              inserts = [val for key, val in GENERAL_PATCHES if key not in seen_general_keys]
+              for offset, ins in enumerate(inserts):
+                  new_lines.insert(general_insert_idx + offset, ins)
+
+          if not has_geoip_cn and final_idx is not None:
+              if has_general and general_insert_idx is not None:
+                  added_before_final = len([k for k, _ in GENERAL_PATCHES if k not in seen_general_keys])
+                  if general_insert_idx <= final_idx:
+                      final_idx += added_before_final
+              new_lines.insert(final_idx, "GEOIP,CN,DIRECT,no-resolve")
+
+          mitm_start = None
+          mitm_end = len(new_lines)
+          for idx, l in enumerate(new_lines):
+              st = l.strip()
+              if re.match(r'^\[.*\]$', st):
+                  if st.lower() == "[mitm]":
+                      mitm_start = idx
+                  elif mitm_start is not None:
+                      mitm_end = idx
+                      break
+          if mitm_start is not None:
+              seen_mitm = set()
+              for idx in range(mitm_start + 1, mitm_end):
+                  st = new_lines[idx].strip()
+                  if st and not st.startswith("#") and not st.startswith(";"):
+                      m = re.match(r'^([a-zA-Z0-9_-]+)\s*=', st)
+                      if m and m.group(1).lower() in MITM_MAP:
+                          k = m.group(1).lower()
+                          new_lines[idx] = MITM_MAP[k]
+                          seen_mitm.add(k)
+              inserts = [val for k, val in MITM_TARGETS if k not in seen_mitm]
+              for offset, ins in enumerate(inserts):
+                  new_lines.insert(mitm_end + offset, ins)
+          else:
+              if new_lines and new_lines[-1].strip() != "":
+                  new_lines.append("")
+              new_lines.append("[MITM]")
+              for _, val in MITM_TARGETS:
+                  new_lines.append(val)
+
+          updated = newline.join(new_lines) + (newline if trailing_nl else "")
+          dst.write_text(updated, encoding="utf-8")
+          print(f"Wrote patched config to {dst} from {src}")
 
           module_files = sorted(pathlib.Path(".").rglob("*.module"))
           print(f"Processing {len(module_files)} .module files...")
@@ -191,6 +189,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No changes to commit."
           else
-            git commit -m "chore: sync upstream master and patch anti-leak DNS"
+            git commit -m "chore: sync upstream master and patch Tiny.conf"
             git push origin master
           fi
